@@ -1,0 +1,60 @@
+name: OCI Provisioner
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'   # safety net if the chain breaks
+
+concurrency:
+  group: oci-provisioner
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  provision:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Run bot, then stop or restart
+        env:
+          PYTHONUNBUFFERED: "1"
+          MAX_RUNTIME_SECONDS: "19800"
+          INSTANCE_NAME: ${{ vars.INSTANCE_NAME }}
+          OCPUS: ${{ vars.OCPUS }}
+          MEMORY_GB: ${{ vars.MEMORY_GB }}
+          BOOT_GB: ${{ vars.BOOT_GB }}
+          GAP_SECONDS: ${{ vars.GAP_SECONDS }}
+          OCI_USER_ID: ${{ secrets.OCI_USER_ID }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_TENANCY_ID: ${{ secrets.OCI_TENANCY_ID }}
+          OCI_REGION: ${{ secrets.OCI_REGION }}
+          OCI_SUBNET_ID: ${{ secrets.OCI_SUBNET_ID }}
+          OCI_IMAGE_ID: ${{ secrets.OCI_IMAGE_ID }}
+          OCI_PUBLIC_SSH_KEY: ${{ secrets.OCI_PUBLIC_SSH_KEY }}
+          OCI_COMPARTMENT_ID: ${{ secrets.OCI_COMPARTMENT_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          python bot.py
+          code=$?
+          if [ "$code" -eq 10 ]; then
+            gh workflow run oci_spawn.yml --ref "$GITHUB_REF_NAME"
+          elif [ "$code" -eq 0 ] || [ "$code" -eq 1 ]; then
+            # success (0) or config error (1): stop all future runs
+            gh workflow disable oci_spawn.yml
+            exit "$code"
+          else
+            # unexpected runner kill/crash: keep workflow enabled so hourly cron recovers
+            echo "Unexpected exit code $code; leaving workflow enabled for cron recovery."
+            exit "$code"
+          fi
